@@ -22,6 +22,8 @@ import {
 
 import { SYSTEM_PROMPT } from '@/constants/prompt';
 import { ChatMessage } from '@/types/chat';
+import { executeTool, TOOL_DEFINATIONS } from '@/tools/weather';
+import { parseToolCalls, stripToolMarkup } from '@/utils/toolCall';
 
 const USER_NAME = 'James';
 
@@ -78,19 +80,105 @@ export default function HomeScreen() {
     ];
 
     try {
-      const reply = await llm.generate(chat);
 
-      if (!reply.trim()) {
+      /**
+       * First generation
+       * this help us know if the model called a tool or not
+       */
+      const firstResponse = await llm.generate(chat, TOOL_DEFINATIONS,);
+
+      /**
+       * Parse a complete output after the generation finishes.
+       * Gemma emits tool calls in its own native format (`<|tool_call>...`),
+       * which parseToolCalls understands (with a JSON fallback).
+       */
+      const toolCalls = parseToolCalls(firstResponse);
+
+      /**
+       * If no tool call was requested, the first response is already
+       * the final assistant answer
+       */
+      if (toolCalls.length == 0) {
+        const finalResponse = stripToolMarkup(firstResponse)
+
+        if (!finalResponse) {
+          return;
+        }
+
+        setMessages((previousMessages) => [
+          ...previousMessages,
+          {
+            role: "assistant",
+            content: finalResponse
+          }
+        ]);
+
         return;
       }
 
-      // Construct assistnt message from the reply
+
+      /**
+       * IF we have tool call execute the requested tool call
+       */
+      const toolResults = await Promise.all(
+        toolCalls.map(async (toolCall) => {
+          const result = await executeTool(toolCall);
+
+          return {
+            toolName: toolCall.toolName,
+            result: result
+          }
+        })
+      )
+
+      const validResults = toolResults.filter((item): item is {
+        toolName: string;
+        result: string;
+      } => item.result !== null,);
+
+      if (validResults.length === 0) {
+        throw new Error("The requested tools could not be executed")
+      }
+
+      const toolResultMessage = validResults.map(({ toolName, result }) => `Tool:  ${toolName} \n Result: ${result}`,
+      ).join("\n\n");
+
+
+      /***
+       * Second generation
+       * Give the tool result back to the model and ask it to formulate the
+       * final answer. We don't replay the raw native tool-call markup as an
+       * assistant turn (it re-tokenizes badly); the TOOL_RESULT message carries
+       * the tool name and data, which is enough context to answer. No tools are
+       * passed here so the model answers instead of calling another tool.
+       */
+      const finalChat: Message[] = [
+        ...chat,
+        {
+          role: "user",
+          content: [
+            "TOOL_RESULT",
+            toolResultMessage,
+            "Use this to reason about the user request"
+          ].join('\n\n')
+        }
+      ]
+
+      const finalResponse = stripToolMarkup(await llm.generate(finalChat))
+
+      // Nothing usable came back — leave the conversation as-is
+      if (!finalResponse) {
+        return;
+      }
+
+      // Construct assistant message from the reply
       const assistantMessage: ChatMessage = {
         role: "assistant",
-        content: reply
+        content: finalResponse
       }
 
       //Update the state
+      
       setMessages((previousMessages) => [
         ...previousMessages,
         assistantMessage
