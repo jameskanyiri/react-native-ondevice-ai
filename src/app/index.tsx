@@ -1,5 +1,5 @@
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -16,21 +16,22 @@ import {
   GEMMA4_E2B_TOKENIZER,
   GEMMA4_E2B_TOKENIZER_CONFIG,
   GEMMA4_E2B_XNNPACK_MODEL,
-  models,
   useLLM,
+  type Message
 } from 'react-native-executorch';
 
-const USER_NAME = 'James';
-const SYSTEM_PROMPT =
-  'You are Gemma, a concise and helpful on-device assistant. Give clear, direct answers.';
+import { SYSTEM_PROMPT } from '@/constants/prompt';
+import { ChatMessage } from '@/types/chat';
 
-type ChatMessage = { role: 'user' | 'assistant'; content: string };
+const USER_NAME = 'James';
+
 
 export default function HomeScreen() {
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const scrollRef = useRef<ScrollView>(null);
 
+  // Initialize the LLM model
   const llm = useLLM({
     model: {
       modelName: 'gemma4-e2b',
@@ -40,34 +41,74 @@ export default function HomeScreen() {
     },
   });
 
-  useEffect(() => {
-    if (llm.isReady) {
-      llm.configure({ chatConfig: { systemPrompt: SYSTEM_PROMPT } });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [llm.isReady]);
+
 
   const hasText = input.trim().length > 0;
   const hasConversation = messages.length > 0 || llm.isGenerating;
   const progress = Math.round(llm.downloadProgress * 100);
 
   async function handleSend() {
+    // Remove whitespace fron the beginning and end of user message
     const text = input.trim();
+
+    // Do not generate when the input is empty, the model is not ready
+    // or another response is being generated
     if (!text || !llm.isReady || llm.isGenerating) return;
 
+    // user message
+    const userMessage: ChatMessage = {
+      role: 'user',
+      content: text,
+    }
+
+    //Combine previous conversation plus the latest user message
+    const updatedMessageHistory: ChatMessage[] = [...messages, userMessage];
+
     setInput('');
-    setMessages((prev) => [...prev, { role: 'user', content: text }]);
+    setMessages(updatedMessageHistory)
+
+    // Construct the chat messages because functional generation require the complete conversation
+    // including the system prompt
+    const chat: Message[] = [
+      {
+        role: "system",
+        content: SYSTEM_PROMPT,
+      },
+      ...updatedMessageHistory
+    ];
 
     try {
-      const reply = await llm.sendMessage(text);
-      setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
+      const reply = await llm.generate(chat);
+
+      if (!reply.trim()) {
+        return;
+      }
+
+      // Construct assistnt message from the reply
+      const assistantMessage: ChatMessage = {
+        role: "assistant",
+        content: reply
+      }
+
+      //Update the state
+      setMessages((previousMessages) => [
+        ...previousMessages,
+        assistantMessage
+      ]);
+
     } catch (error) {
       console.error(error);
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: 'Something went wrong generating a reply.' },
-      ]);
+
+      setMessages((previousMessages) => [
+        ...previousMessages,
+        {
+          role: "assistant",
+          content: "something went wrong generating a reply"
+        }
+      ])
     }
+
+
   }
 
   function handleStop() {
