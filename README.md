@@ -1,4 +1,6 @@
-# Welcome to your Expo app 👋
+# react-native-ondevice-ai
+
+Fully offline, private AI chat app — runs Google's Gemma 3n model entirely on-device via [ExecuTorch](https://pytorch.org/executorch/), built with [Expo](https://expo.dev) and React Native. No server, no cloud, no data leaves the phone.
 
 This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
 
