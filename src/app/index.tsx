@@ -21,9 +21,42 @@ import {
 } from 'react-native-executorch';
 
 import { SYSTEM_PROMPT } from '@/constants/prompt';
-import { ChatMessage } from '@/types/chat';
+import { ChatMessage, ToolMessage } from '@/types/chat';
 import { executeTool, TOOL_DEFINATIONS } from '@/tools/weather';
 import { parseToolCalls, stripToolMarkup } from '@/utils/toolCall';
+
+/**
+ * Tool cards are UI-only; the model conversation is built from just the
+ * user/assistant text turns (the tool result is fed back via a TOOL_RESULT turn).
+ */
+function toModelMessages(history: ChatMessage[]): Message[] {
+  return history
+    .filter((m): m is Extract<ChatMessage, { role: 'user' | 'assistant' }> =>
+      m.role === 'user' || m.role === 'assistant')
+    .map((m) => ({ role: m.role, content: m.content }));
+}
+
+/** Render tool arguments as a compact `key: value, key: value` line. */
+function formatToolArgs(args: Record<string, unknown>): string {
+  return Object.entries(args)
+    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+    .join(', ');
+}
+
+/** Render a tool result as readable `key: value` lines, falling back to raw text. */
+function formatToolResult(result: string): string {
+  try {
+    const parsed = JSON.parse(result);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return Object.entries(parsed as Record<string, unknown>)
+        .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+        .join('\n');
+    }
+  } catch {
+    // not JSON — show as-is
+  }
+  return result;
+}
 
 const USER_NAME = 'James';
 
@@ -70,13 +103,13 @@ export default function HomeScreen() {
     setMessages(updatedMessageHistory)
 
     // Construct the chat messages because functional generation require the complete conversation
-    // including the system prompt
+    // including the system prompt. Tool cards are excluded — only text turns go to the model.
     const chat: Message[] = [
       {
         role: "system",
         content: SYSTEM_PROMPT,
       },
-      ...updatedMessageHistory
+      ...toModelMessages(updatedMessageHistory)
     ];
 
     try {
@@ -130,6 +163,17 @@ export default function HomeScreen() {
           }
         })
       )
+
+      // Surface each tool call in the chat as a card (UI only)
+      const toolMessages: ToolMessage[] = toolCalls.map((toolCall, index) => ({
+        role: "tool",
+        toolName: toolCall.toolName,
+        args: (toolCall.arguments ?? {}) as Record<string, unknown>,
+        status: toolResults[index].result !== null ? "done" : "error",
+        result: toolResults[index].result ?? undefined,
+      }));
+
+      setMessages((previousMessages) => [...previousMessages, ...toolMessages]);
 
       const validResults = toolResults.filter((item): item is {
         toolName: string;
@@ -258,6 +302,41 @@ export default function HomeScreen() {
                 <View key={i} style={styles.userRow}>
                   <View style={styles.userBubble}>
                     <Text style={styles.userText}>{m.content}</Text>
+                  </View>
+                </View>
+              ) : m.role === 'tool' ? (
+                <View key={i} style={styles.assistantRow}>
+                  <SymbolView
+                    name="wrench.and.screwdriver.fill"
+                    size={18}
+                    tintColor="#4285F4"
+                    style={styles.assistantSparkle}
+                  />
+                  <View style={styles.toolCard}>
+                    <View style={styles.toolHeader}>
+                      <Text style={styles.toolName}>{m.toolName}</Text>
+                      <View
+                        style={[
+                          styles.toolStatusPill,
+                          m.status === 'error' && styles.toolStatusPillError,
+                        ]}>
+                        <Text
+                          style={[
+                            styles.toolStatusText,
+                            m.status === 'error' && styles.toolStatusTextError,
+                          ]}>
+                          {m.status === 'error' ? 'Failed' : 'Called'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {Object.keys(m.args).length > 0 ? (
+                      <Text style={styles.toolArgs}>{formatToolArgs(m.args)}</Text>
+                    ) : null}
+
+                    {m.result ? (
+                      <Text style={styles.toolResult}>{formatToolResult(m.result)}</Text>
+                    ) : null}
                   </View>
                 </View>
               ) : (
@@ -488,6 +567,59 @@ const styles = StyleSheet.create({
   },
   thinking: {
     marginTop: 2,
+  },
+  // Tool call card
+  toolCard: {
+    flex: 1,
+    backgroundColor: '#F6F9FE',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#D6E2F5',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    gap: 6,
+  },
+  toolHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  toolName: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#1A73E8',
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  toolStatusPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+    backgroundColor: '#E3ECFB',
+  },
+  toolStatusPillError: {
+    backgroundColor: '#FCE8E6',
+  },
+  toolStatusText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#1A73E8',
+  },
+  toolStatusTextError: {
+    color: '#C5221F',
+  },
+  toolArgs: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#3C4043',
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  toolResult: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: '#5F6368',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#D6E2F5',
+    paddingTop: 6,
   },
   // Composer
   composerWrap: {
